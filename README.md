@@ -37,6 +37,6 @@ In `build/634/release` are then `Map maker 634 <version>.jar`, for computers tha
 | `src/main/java` | Building the ground and objects with the classes of the client |
 | `src/test` | Tests: `gradlew test`. Those that need a cache are skipped, unless `MAP_TEST_GAME` is a folder with `data/cache` in it |
 | `src/main/resources/void` | The names that Void has for NPCs and objects, with its license (BSD 3-Clause, GregHib) |
-| `libs` | The classes of the 667 client that the editor draws with, also for 634 |
+| `libs` | The classes of the 634 client that the editor draws |
 
 What is new in each version is in `src/main/resources/web/guide.js`, and the version itself is in `build.gradle.kts`.

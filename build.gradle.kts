@@ -2,7 +2,7 @@ import proguard.gradle.ProGuardTask
 
 buildscript {
     repositories { mavenCentral() }
-    dependencies { classpath("com.guardsquare:proguard-gradle:7.6.1") }
+    dependencies { classpath("com.guardsquare:proguard-gradle:7.10.0") }
 }
 
 plugins {

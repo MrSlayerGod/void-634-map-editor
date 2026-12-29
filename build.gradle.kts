@@ -27,7 +27,7 @@ dependencies {
     // The classes of the 667 client build the ground and the objects
     implementation(fileTree("libs") { include("*.jar") })
     implementation("org.apache.commons:commons-compress:1.28.0")
-    implementation("com.google.code.gson:gson:2.8.2")
+    implementation("com.google.code.gson:gson:2.15.0")
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

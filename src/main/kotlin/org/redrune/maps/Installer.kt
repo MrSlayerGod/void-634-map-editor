@@ -16,11 +16,18 @@ import java.util.zip.GZIPOutputStream
  * Puts the owner's maps into the game: the squares into the cache, the NPCs into the spawns of the server, and the names and the links
  * into a file that the server reads. It works on a copy of the cache, which takes the place of the old one when all is well.
  *
- * What the game had before is never changed. A list says which parts of the cache are from here, and only those are ever replaced.
+ * What the game had before is never changed. A list says which parts of the cache are from here, and only those are ever replaced. A map that goes to
+ * the place it was copied from hides the land there: that stays in the file, the list says where, and it comes back when the map leaves.
  */
 class Installer(private val game: Folders, private val store: Store, private val progress: Progress = Progress(), private val things: (Int) -> Catalog.Thing? = { null }) {
 
-    class Part(val name: String, val group: Int, val crc: Int, val content: String)
+    /** @param old what the game had there, or null if there was nothing */
+    class Part(val name: String, val group: Int, val crc: Int, val content: String, val old: Old? = null)
+
+    /** A group of the game that is hidden. [entry] is what the index says about where it is in the large file. */
+    class Old(val entry: String, val crc: Int, val version: Int, val files: IntArray, val fileNames: IntArray?) {
+        fun group(name: Int) = Table.Group(name, crc, null, version, files, fileNames)
+    }
 
     class InGame(val name: String, val id: String, val place: IntArray, val size: IntArray, val start: IntArray, val links: List<Way>)
 
@@ -56,10 +63,18 @@ class Installer(private val game: Folders, private val store: Store, private val
             val foreign = names.keys - ours.map { Format.hash(it.name) }.toSet()
             fun taken(x: Int, y: Int) = KINDS.any { Format.hash("$it${x}_$y") in foreign }
             settle(maps, ::taken)
+            val hidden = ours.filter { it.old != null }.map { it.name }.toSet()
+            /** Whether the game itself has something there, which this would hide */
+            fun covers(name: String) = Format.hash(name) in foreign || name in hidden
             progress.say("Writing the maps")
             for (map in maps) for (x in 0..<map.squaresX) for (y in 0..<map.squaresY) {
                 val at = "${map.place!![0] + x}_${map.place!![1] + y}"
-                val (ground, objects, bed) = map.square(x, y)
+                val (ground, objects, water) = map.square(x, y)
+                // The bed of the old water would still be there without another one
+                val bed = water ?: if (map.replaces && covers("um$at")) Format.writeBed(NO_BED, 0, 0) else null
+                if (map.replaces && Format.hash("l$at") in foreign) check(isOpen(cache, names.getValue(Format.hash("l$at")))) {
+                    "The objects of the game at the place of ${map.name} are locked. The server would use that key for the ones of the map too, so it cannot go there"
+                }
                 check(!About.isVoid || !Format.isWide(map.tiles, x * Format.SIZE, y * Format.SIZE)) { "${map.name} has floors with higher numbers than ${About.revision} knows" }
                 wanted["m$at"] = ground
                 wanted["l$at"] = objects
@@ -72,31 +87,37 @@ class Installer(private val game: Folders, private val store: Store, private val
             release()
             replace()
         }
+        val places = maps.associate { it.id to it.place!! }
         val spawns = if (About.isVoid) emptyList<Int>().also { VoidFiles.write(game.spawns, maps.map { it to it.npcs.fit() }, things) } else spawns(maps, before)
-        val next = Installed(maps.map(::describe), plan!!.parts, spawns, plan!!.from, plan!!.to)
+        val next = Installed(maps.map { describe(it, places) }, plan!!.parts, spawns, plan!!.from, plan!!.to)
         val text = Store.JSON.toJson(next)
         if (!list.exists() || list.readText() != text) { Store.replace(list, text.toByteArray()); changed = true }
         return changed
     }
 
-    private fun describe(map: GameMap): InGame {
+    private fun describe(map: GameMap, places: Map<String, IntArray>): InGame {
         val left = map.place!![0] * 64
         val bottom = map.place!![1] * 64
-        val links = map.links.filter { it.map == "world" || it.map == map.id }.map { link ->
-            val (toX, toY) = if (link.map == "world") link.toX to link.toY else link.toX + left to link.toY + bottom
-            Way(intArrayOf(left + link.x, bottom + link.y, link.level), intArrayOf(toX, toY, link.toLevel))
+        val links = map.links.mapNotNull { link ->
+            link.target(places)?.let { (toX, toY) -> Way(intArrayOf(left + link.x, bottom + link.y, link.level), intArrayOf(toX, toY, link.toLevel)) }
         }
         return InGame(map.name, map.id, map.place!!, intArrayOf(map.squaresX, map.squaresY), intArrayOf(left + map.start[1], bottom + map.start[2], map.start[0]), links)
     }
 
     /** Gives each map its place in the world. One that has a place keeps it, unless something else is there now, or one that grew came right beside it. */
     private fun settle(maps: List<GameMap>, taken: (Int, Int) -> Boolean) {
-        val used = HashSet<Pair<Int, Int>>()
+        val used = HashMap<Pair<Int, Int>, GameMap>()
         fun squares(map: GameMap, x: Int, y: Int, gap: Int) = (x - gap..<x + map.squaresX + gap).flatMap { i -> (y - gap..<y + map.squaresY + gap).map { i to it } }
         val homeless = ArrayList<GameMap>()
-        for (map in maps) {
-            val place = map.place
-            if (place != null && squares(map, place[0], place[1], 0).none { (x, y) -> taken(x, y) } && squares(map, place[0], place[1], 1).none { it in used }) used += squares(map, place[0], place[1], 0) else homeless += map
+        for (map in maps.filter { it.replaces }) {
+            val (x, y) = map.from?.takeIf { it.size == 2 } ?: error("Nobody knows where ${map.name} was copied from")
+            check(x >= 0 && y >= 0) { "${map.name} is larger than the world on that side" }
+            for (square in squares(map, x, y, 0)) used.put(square, map)?.let { error("${it.name} and ${map.name} are from the same place in the game, and only one of them can go there") }
+            map.place = intArrayOf(x, y)
+        }
+        for (map in maps.filter { !it.replaces }) {
+            val place = map.place?.takeIf { fits(it, map.squaresX, map.squaresY) }
+            if (place != null && squares(map, place[0], place[1], 0).none { (x, y) -> taken(x, y) } && squares(map, place[0], place[1], 1).none { it in used }) squares(map, place[0], place[1], 0).forEach { used[it] = map } else homeless += map
         }
         for (map in homeless) {
             // From the far end, since what comes from OSRS begins at the other
@@ -104,7 +125,7 @@ class Installer(private val game: Folders, private val store: Store, private val
                 (LAST_Y - map.squaresY + 1 downTo FIRST_Y).firstOrNull { y -> squares(map, x, y, GAP).none { (i, j) -> taken(i, j) || i to j in used } }?.let { x to it }
             } ?: error("There is no empty place left in the world")
             map.place = intArrayOf(spot.first, spot.second)
-            used += squares(map, spot.first, spot.second, 0)
+            squares(map, spot.first, spot.second, 0).forEach { used[it] = map }
         }
     }
 
@@ -121,17 +142,25 @@ class Installer(private val game: Folders, private val store: Store, private val
             data.setLength(from)
             val groups = LinkedHashMap(table.groups)
             ours.forEach { groups -= it.group }
+            // The land that was hidden comes back, and is hidden again below where a map still is
+            for (part in ours) if (part.old != null) {
+                groups[part.group] = part.old.group(Format.hash(part.name))
+                entry(work, World.MAPS, part.group, HexFormat.of().parseHex(part.old.entry))
+            }
+            val there = groups.entries.associate { it.value.name to it.key }
             val numbers = ours.associate { it.name to it.group }
             var highest = table.highest()
-            val free = ArrayDeque(ours.filter { it.name !in wanted }.map { it.group })
+            val free = ArrayDeque(ours.filter { it.name !in wanted && it.old == null }.map { it.group })
             for ((name, content) in wanted) {
-                val group = numbers[name] ?: free.removeFirstOrNull() ?: ++highest
+                val hides = there[Format.hash(name)]
+                val old = hides?.let { id -> groups.remove(id)!!.let { Old(HexFormat.of().formatHex(entry(work, World.MAPS, id)), it.crc, it.version, it.files, it.fileNames) } }
+                val group = hides ?: numbers[name] ?: free.removeFirstOrNull() ?: ++highest
                 check(group !in groups) { "Group $group is not free" }
                 val packed = pack(content)
                 val version = (table.groups[group]?.version ?: 0) + 1
                 put(data, work, World.MAPS, group, packed + byteArrayOf((version shr 8).toByte(), version.toByte()))
                 groups[group] = Table.Group(Format.hash(name), crc(packed), null, version, intArrayOf(0), if (table.flags and 1 != 0) intArrayOf(0) else null)
-                parts += Part(name, group, crc(packed), content(content))
+                parts += Part(name, group, crc(packed), content(content), old)
             }
             for (group in free) erase(work, World.MAPS, group)
             val sorted = groups.entries.sortedBy { it.key }.associateTo(LinkedHashMap()) { it.key to it.value }
@@ -148,8 +177,14 @@ class Installer(private val game: Folders, private val store: Store, private val
         Cache(work).use { new ->
             val now = new.table(World.MAPS).groups
             for (part in parts) check(new.group(World.MAPS, part.group).contentEquals(wanted.getValue(part.name))) { "${part.name} was not written well" }
-            val kept = table.groups - ours.map { it.group }.toSet()
-            check(now.size == kept.size + parts.size) { "The list of maps is not right" }
+            val back = ours.filter { one -> one.old != null && parts.none { it.group == one.group } }
+            for (one in back) {
+                val old = one.old!!
+                val there = now[one.group]
+                check(there?.crc == old.crc && there.version == old.version && new.raw(World.MAPS, one.group)?.let { crc(it.copyOf(it.size - 2)) } == old.crc) { "${one.name} of the game did not come back" }
+            }
+            val kept = table.groups - (ours + parts).map { it.group }.toSet()
+            check(now.size == kept.size + parts.size + back.size) { "The list of maps is not right" }
             for ((id, group) in kept) check(now[id]?.let { it.name == group.name && it.crc == group.crc && it.version == group.version } == true) { "Square $id of the game was changed" }
         }
         val a = File(old.folder, "main_file_cache.idx5").readBytes()
@@ -182,7 +217,14 @@ class Installer(private val game: Folders, private val store: Store, private val
         return files.keys.toList()
     }
 
-    private fun erase(folder: File, index: Int, group: Int) = RandomAccessFile(File(folder, "main_file_cache.idx$index"), "rw").use { it.seek(group * 6L); it.write(ByteArray(6)) }
+    private fun erase(folder: File, index: Int, group: Int) = entry(folder, index, group, ByteArray(6))
+
+    private fun entry(folder: File, index: Int, group: Int, data: ByteArray) = RandomAccessFile(File(folder, "main_file_cache.idx$index"), "rw").use { it.seek(group * 6L); it.write(data) }
+
+    private fun entry(folder: File, index: Int, group: Int) = RandomAccessFile(File(folder, "main_file_cache.idx$index"), "r").use { file -> file.seek(group * 6L); ByteArray(6).also(file::readFully) }
+
+    /** Whether objects can be read without a key */
+    private fun isOpen(cache: Cache, group: Int) = try { cache.group(World.MAPS, group)?.let(Format::readObjects); true } catch (_: Exception) { false }
 
     private fun put(data: RandomAccessFile, folder: File, index: Int, group: Int, packed: ByteArray) {
         check(group < 65536)
@@ -211,6 +253,15 @@ class Installer(private val game: Folders, private val store: Store, private val
 
         /** How many bytes are copied when a map goes into the cache in [folder]: to where it is made, and from there to its place */
         fun size(folder: File) = FILES.sumOf { File(folder, it).length() } * 2
+
+        /** The ground under water where there is none */
+        private val NO_BED = object : Land.Bed {
+            override fun underlay(x: Int, y: Int) = 0
+            override fun overlay(x: Int, y: Int) = 0
+            override fun shape(x: Int, y: Int) = 0
+            override fun rotation(x: Int, y: Int) = 0
+            override fun depth(x: Int, y: Int) = 0
+        }
 
         private val KINDS = listOf("m", "l", "um", "ul", "n")
         /** The archive with the NPCs, 128 in each group */

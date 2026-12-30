@@ -28,9 +28,10 @@ object VoidFiles {
      */
     fun write(folder: File, maps: List<Pair<GameMap, List<Npc>>>, things: (Int) -> Catalog.Thing?) {
         val files = LinkedHashMap<String, String>()
+        val places = maps.associate { (map) -> map.id to map.place!! }
         for ((map, people) in maps) {
             if (people.isNotEmpty()) files[map.id + NPCS] = npcs(map, people)
-            if (map.links.isNotEmpty()) files[map.id + WAYS] = ways(map, things)
+            if (map.links.isNotEmpty()) files[map.id + WAYS] = ways(map, places, things)
         }
         folder.listFiles { file -> file.name.endsWith(NPCS) || file.name.endsWith(WAYS) }.orEmpty().filter { it.name !in files }.forEach { it.delete() }
         for ((name, text) in files) Store.replace(File(folder, name), text.toByteArray())
@@ -48,13 +49,21 @@ object VoidFiles {
         append("]\n")
     }
 
-    /** In Void a way belongs to an object and to one of the things that a player can do with it */
-    fun ways(map: GameMap, things: (Int) -> Catalog.Thing?) = buildString {
+    /**
+     * In Void a way belongs to an object and to one of the things that a player can do with it
+     *
+     * @param places where the maps in the game are, see [Link.target]
+     */
+    fun ways(map: GameMap, places: Map<String, IntArray>, things: (Int) -> Catalog.Thing?) = buildString {
         val (left, bottom) = map.place!!.map { it * Format.SIZE }
         append(remark("The ways of ${map.name}"))
         for (link in map.links) {
-            if (link.map != Studio.WORLD && link.map != map.id) continue
-            val (toX, toY) = if (link.map == Studio.WORLD) link.toX to link.toY else left + link.toX to bottom + link.toY
+            val target = link.target(places)
+            if (target == null) {
+                append('\n').append(remark("Not made: the way at ${tile(left + link.x, bottom + link.y, link.level)} leads to the map ${link.map}, which is not in the game"))
+                continue
+            }
+            val (toX, toY) = target
             val here = map.objects(link.x, link.y, link.x, link.y).filter { it.level == link.level }.mapNotNull { one -> things(one.id)?.let { thing -> option(thing.options, link)?.let { thing to it } } }.firstOrNull()
             append('\n')
             if (here == null) {

@@ -38,6 +38,7 @@ fun GameMap.resized(side: Side, by: Int, seed: Int = Random.nextInt()): GameMap 
     map.from = from?.let { if (it.isEmpty()) it else intArrayOf(it[0] - squaresLeft, it[1] - squaresBelow) }
     map.start = intArrayOf(start[0], (start[1] + dx).coerceIn(0, map.tiles.width - 1), (start[2] + dy).coerceIn(0, map.tiles.length - 1))
     map.inGame = inGame
+    map.replaces = replaces
     // What was there stays at its place in the world, if the map still fits between what else is there
     map.place = place?.let { intArrayOf(it[0] - squaresLeft, it[1] - squaresBelow) }?.takeIf { Installer.fits(it, w, h) }
     map.changes = changes + 1

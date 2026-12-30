@@ -5,8 +5,16 @@ import java.util.concurrent.locks.ReentrantReadWriteLock
 /** An NPC of a map. It looks to one of 8 sides, with 0 as north and 2 as east. */
 data class Npc(val id: Int, val level: Int, val x: Int, val y: Int, val direction: Int)
 
-/** A tile that takes players to another one. The other is on the same map, or in the world if [map] is "world". */
-data class Link(val level: Int, val x: Int, val y: Int, val map: String, val toLevel: Int, val toX: Int, val toY: Int)
+/** A tile that takes players to another one. The other is on the map with the id [map], or in the world if that is "world". */
+data class Link(val level: Int, val x: Int, val y: Int, val map: String, val toLevel: Int, val toX: Int, val toY: Int) {
+
+    /**
+     * @param places where the maps in the game are, by their ids, in squares
+     * @return the tile of the world that it leads to, or null if that map is not in the game
+     */
+    fun target(places: Map<String, IntArray>): Pair<Int, Int>? =
+        if (map == Studio.WORLD) toX to toY else places[map]?.let { (x, y) -> x * Format.SIZE + toX to y * Format.SIZE + toY }
+}
 
 /** The light and the sky, as the client has them by itself */
 data class Sky(
@@ -84,8 +92,25 @@ class GameMap(val id: String, var name: String, val squaresX: Int, val squaresY:
     var inGame = false
     var place: IntArray? = null
 
+    /** Whether its place is the one it was copied from, instead of the land that is there. Otherwise it gets an empty one, far from everything. */
+    var replaces = false
+
     /** Goes up with each change */
     @Volatile var changes = 0
+
+    /** Something that an agent did, and the pieces that look different since */
+    class Step(val change: Studio.Change, val pieces: Set<Int>)
+
+    /** The last things that agents did since this map was loaded, for a page that shows it, and how many there were in all */
+    val steps = ArrayDeque<Step>()
+    var stepped = 0
+        private set
+
+    fun stepped(step: Step) {
+        steps += step
+        if (steps.size > STEPS) steps.removeFirst()
+        stepped++
+    }
 
     private val objects = HashMap<Int, Land.Placed>()
     private val chunksY = squaresY * CHUNKS
@@ -170,6 +195,9 @@ class GameMap(val id: String, var name: String, val squaresX: Int, val squaresY:
         private const val USUAL_FALL = 50 / 60.0
         /** The furthest a piece looks for what makes its shadows */
         private const val SHADOWS_WITHIN = 26
+
+        /** A page asks once a second, so it is never this far behind */
+        private const val STEPS = 100
 
         /** The most squares in one direction */
         const val LARGEST = 4

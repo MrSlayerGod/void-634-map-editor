@@ -23,7 +23,7 @@ class Store(private val folder: File, private val water: Water, private val shar
 
     /** What a file has besides the ground and the objects */
     private class Info(
-        val name: String, val squaresX: Int, val squaresY: Int, val start: IntArray, val npcs: List<Npc>, val links: List<Link>, val lamps: List<Lamp>?, val sky: Sky, val inGame: Boolean, val place: IntArray?, val from: IntArray?,
+        val name: String, val squaresX: Int, val squaresY: Int, val start: IntArray, val npcs: List<Npc>, val links: List<Link>, val lamps: List<Lamp>?, val sky: Sky, val inGame: Boolean, val place: IntArray?, val from: IntArray?, val replaces: Boolean,
     )
 
     class Entry(val id: String, val name: String, val squaresX: Int, val squaresY: Int, val inGame: Boolean, val place: IntArray?, val changed: Long)
@@ -64,13 +64,14 @@ class Store(private val folder: File, private val water: Water, private val shar
     fun load(id: String) = read(id, file(id).readBytes())
 
     fun read(id: String, data: ByteArray): GameMap {
-        val files = try { unzip(data) } catch (_: java.io.IOException) { throw IllegalArgumentException("This map is damaged. A part of its file is missing") }
+        fun damaged(): Nothing = throw IllegalArgumentException("This map is damaged. A part of its file is missing")
+        val files = try { unzip(data) } catch (_: java.io.IOException) { damaged() }
         val info = info(data)
         val map = GameMap(id, info.name, info.squaresX, info.squaresY, water)
         for (x in 0..<map.squaresX) for (y in 0..<map.squaresY) {
-            val ground = Format.readGround(files["m${x}_$y"] ?: error("The map is not whole")) { _, _ -> 0 }
+            val ground = Format.readGround(files["m${x}_$y"] ?: damaged()) { _, _ -> 0 }
             map.tiles.copy(ground.tiles, 0, 0, x * 64, y * 64, 64, 64)
-            Format.readObjects(files["l${x}_$y"] ?: error("The map is not whole")).forEach { map.add(it, x * 64, y * 64) }
+            Format.readObjects(files["l${x}_$y"] ?: damaged()).forEach { map.add(it, x * 64, y * 64) }
         }
         map.npcs += info.npcs
         map.links += info.links
@@ -80,6 +81,7 @@ class Store(private val folder: File, private val water: Water, private val shar
         map.inGame = info.inGame
         map.place = info.place
         map.from = info.from
+        map.replaces = info.replaces
         return map
     }
 
@@ -88,7 +90,7 @@ class Store(private val folder: File, private val water: Water, private val shar
         val out = ByteArrayOutputStream()
         ZipOutputStream(out).use { zip ->
             fun put(name: String, data: ByteArray) { zip.putNextEntry(ZipEntry(name)); zip.write(data); zip.closeEntry() }
-            put(INFO, JSON.toJson(Info(map.name, map.squaresX, map.squaresY, map.start, map.npcs, map.links, map.lamps, map.sky, map.inGame, map.place, map.from)).toByteArray())
+            put(INFO, JSON.toJson(Info(map.name, map.squaresX, map.squaresY, map.start, map.npcs, map.links, map.lamps, map.sky, map.inGame, map.place, map.from, map.replaces)).toByteArray())
             for (x in 0..<map.squaresX) for (y in 0..<map.squaresY) {
                 val (ground, objects) = map.square(x, y)
                 put("m${x}_$y", ground)

@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.io.TempDir
 import org.redrune.osrs.Cache
 import java.io.File
@@ -97,6 +98,108 @@ class InstallTest {
         Studio(game) { false }.use { assertEquals("done", it.install()) }
         sameAsBefore(game, table)
         Cache(game.cache).use { assertTrue(it.table(World.MAPS).groups.size > table.groups.size) }
+    }
+
+    @Test
+    fun `ways between two maps lead to where the other one is in the world`(@TempDir root: File) {
+        val game = Folders(root)
+        newCache(game)
+        Studio(game) { false }.use { studio ->
+            val (town, cave) = listOf("Town", "Cave").map { studio.map(studio.create(it, 1, 1, "empty", 0, 0).id) }
+            studio.edit(town, Studio.Change(add = intArrayOf(1, 1746, 10, 0, 0, 5, 6), links = listOf(Link(0, 5, 6, cave.id, 0, 7, 8))))
+            studio.edit(cave, Studio.Change(add = intArrayOf(1, 1747, 10, 0, 0, 9, 10), links = listOf(Link(0, 9, 10, town.id, 0, 5, 5))))
+            fun links() = Installer(game, studio.store).installed().maps.associate { map -> map.id to map.links.map { it.to.toList() } }
+            fun ways(map: GameMap) = File(game.spawns, "${map.id}.teles.toml").readText()
+
+            // The cave is not in the game yet, so nothing can lead there
+            town.inGame = true
+            town.changes++
+            assertEquals("done", studio.install())
+            assertEquals(mapOf(town.id to emptyList<List<Int>>()), links())
+            if (About.isVoid) assertTrue("leads to the map ${cave.id}, which is not in the game" in ways(town), ways(town))
+
+            cave.inGame = true
+            cave.changes++
+            assertEquals("done", studio.install())
+            fun at(map: GameMap, x: Int, y: Int) = listOf(map.place!![0] * 64 + x, map.place!![1] * 64 + y, 0)
+            assertEquals(mapOf(town.id to listOf(at(cave, 7, 8)), cave.id to listOf(at(town, 5, 5))), links())
+            if (About.isVoid) for ((from, to) in listOf(town to at(cave, 7, 8), cave to at(town, 5, 5))) assertTrue("to = { x = ${to[0]}, y = ${to[1]} }" in ways(from), ways(from))
+        }
+    }
+
+    @Test
+    fun `a map can hide the land that it was copied from, which comes back after it`(@TempDir root: File) {
+        val game = Folders(root)
+        newCache(game)
+        val table = Cache(Game.cache).use { it.table(World.MAPS) }
+        fun names(cache: Cache) = cache.table(World.MAPS).groups.entries.associate { it.value.name to it.key }
+        Studio(game) { false }.use { studio ->
+            // Lumbridge has a river, and with it a bed
+            val town = studio.map(studio.create("Town", 1, 1, "copy", 50, 50).id)
+            val other = studio.map(studio.create("Other", 1, 1, "copy", 50, 50).id)
+            assertTrue(Cache(Game.cache).use { Format.hash("um50_50") in names(it) }, "This test needs a place with water")
+            studio.edit(town, Studio.Change(tiles = (0..<4096).flatMap { listOf(it, 49, 0, 0, 0, 40) }.toIntArray(), add = intArrayOf(town.highest + 1, 1276, 10, 0, 0, 20, 20), replaces = true))
+            town.inGame = true
+            town.changes++
+            assertEquals("done", studio.install())
+            assertArrayEquals(intArrayOf(50, 50), town.place)
+            Cache(game.cache).use { cache ->
+                val now = names(cache)
+                val mine = listOf("m", "l", "um", "ul").map { Format.hash("${it}50_50") }
+                assertEquals(table.groups.size, now.size, "It takes the groups that are there")
+                Cache(Game.cache).use { old -> for ((id, group) in table.groups) if (group.name !in mine) assertArrayEquals(old.raw(World.MAPS, id), cache.raw(World.MAPS, now.getValue(group.name))) }
+                val there = World(cache, game.keys, Scene.hills()::applyAsInt).read(50, 50)!!
+                assertEquals(49, there.tiles.underlay[there.tiles.at(0, 30, 30)].toInt())
+                assertTrue(Spot(1276, 10, 0, 0, 20, 20) in there.objects)
+                assertTrue((0..<4096).all { there.bed!!.overlay[it].toInt() == 0 && there.bed!!.height[it].toInt() == 0 }, "The river is gone, so its bed is too")
+            }
+
+            // The files do not grow, and what is hidden is not forgotten when the map changes
+            val first = sizes(game)
+            repeat(2) { i -> studio.edit(town, Studio.Change(tiles = intArrayOf(5, 49, 0, 0, 0, 50 + i))); studio.install() }
+            assertTrue(File(game.cache, DATA).length() <= first.getValue(DATA) + 20_000)
+
+            studio.edit(other, Studio.Change(replaces = true))
+            other.inGame = true
+            val before = sizes(game)
+            assertTrue("same place" in assertThrows<IllegalStateException> { studio.install() }.message!!)
+            assertEquals(before, sizes(game))
+            other.inGame = false
+            other.changes++
+
+            // To an empty place, back again, and out
+            studio.edit(town, Studio.Change(replaces = false))
+            assertEquals("done", studio.install())
+            assertTrue(town.place!![0] >= 66)
+            sameAsBefore(game, table)
+            studio.edit(town, Studio.Change(replaces = true))
+            studio.install()
+            assertArrayEquals(intArrayOf(50, 50), town.place)
+            town.inGame = false
+            town.changes++
+            assertEquals("done", studio.install())
+            sameAsBefore(game, table)
+            Cache(game.cache).use { assertEquals(names(Cache(Game.cache)), names(it)) }
+        }
+    }
+
+    @Test
+    fun `only a copy of a place in the game can go to a place in the game`(@TempDir root: File) {
+        val game = Folders(root)
+        newCache(game)
+        Studio(game) { false }.use { studio ->
+            val made = studio.map(studio.create("Made", 1, 1, "grass", 0, 0).id)
+            assertThrows<IllegalArgumentException> { studio.edit(made, Studio.Change(replaces = true)) }
+            // The land north of the elves is not in the game, and a map can have it all the same
+            val copy = studio.map(studio.create("Copy", 2, 2, "copy", 34, 51).id)
+            studio.edit(copy, Studio.Change(replaces = true))
+            studio.saveAll()
+            assertTrue(studio.store.load(copy.id).replaces)
+            copy.inGame = true
+            copy.changes++
+            assertEquals("done", studio.install())
+            assertArrayEquals(intArrayOf(34, 51), copy.place)
+        }
     }
 
     private fun sizes(game: Folders) = game.cache.listFiles()!!.associate { it.name to it.length() }

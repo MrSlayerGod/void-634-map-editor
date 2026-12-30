@@ -23,7 +23,9 @@ public final class MapMaker {
             return;
         }
         try {
-            if (Runtime.getRuntime().maxMemory() < MEMORY && System.getProperty(AGAIN) == null && again(args)) {
+            // An agent talks to this very program, so it cannot start another one
+            boolean agent = Arrays.asList(args).contains("--mcp");
+            if (!agent && Runtime.getRuntime().maxMemory() < MEMORY && System.getProperty(AGAIN) == null && again(args)) {
                 return;
             }
             List<String> all = new ArrayList<String>(Arrays.asList(args));

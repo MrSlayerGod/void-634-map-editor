@@ -25,7 +25,7 @@ class VoidTest {
         val map = map("a")
         listOf(Triple(1, 1, 5), Triple(2, 7, 7), Triple(3, 9, 9)).forEach { (id, x, y) -> map.add(Spot(id, 10, 0, 1, x, y), 0, 0) }
         map.tiles.flags[map.tiles.at(1, 9, 9)] = 2
-        map.links += listOf(Link(1, 1, 5, "a", 2, 3, 4), Link(1, 7, 7, "a", 0, 3, 4), Link(1, 9, 9, "world", 0, 3222, 3218), Link(1, 1, 5, "another", 0, 1, 1))
+        map.links += listOf(Link(1, 1, 5, "a", 2, 3, 4), Link(1, 7, 7, "a", 0, 3, 4), Link(1, 9, 9, "world", 0, 3222, 3218), Link(1, 1, 5, "another", 0, 1, 1), Link(1, 1, 5, "gone", 0, 1, 1))
         val name = { id: Int -> javaClass.getResource("/void/objs.txt")!!.readText().lines().find { it.startsWith("$id ") }?.substringAfter(' ') ?: "$id" }
         assertEquals("""
             # The ways of My map
@@ -44,7 +44,15 @@ class VoidTest {
             tile = { x = 5769, y = 649 }
             to = { x = 3222, y = 3218 }
 
-        """.trimIndent(), VoidFiles.ways(map, things))
+            # Ladder
+            [${name(1)}]
+            option = "Climb-down"
+            tile = { x = 5761, y = 645, level = 1 }
+            to = { x = 4481, y = 321 }
+
+            # Not made: the way at x = 5761, y = 645, level = 1 leads to the map gone, which is not in the game
+
+        """.trimIndent(), VoidFiles.ways(map, mapOf("a" to map.place!!, "another" to intArrayOf(70, 5)), things))
     }
 
     @Test

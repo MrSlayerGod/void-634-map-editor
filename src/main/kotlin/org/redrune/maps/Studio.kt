@@ -161,6 +161,39 @@ class Studio(val game: Folders, private val serverRuns: () -> Boolean) : Closeab
         return files.read { scenes.run { scene -> map.lock.read { scene.chunk(map, x, y) } } }
     }
 
+    /** Looks at a map, or at the world if [id] is "world", while nobody changes it */
+    fun <T> read(id: String, task: (Land) -> T): T {
+        if (id == WORLD) return files.read { task(world) }
+        val map = map(id)
+        return files.read { map.lock.read { task(map) } }
+    }
+
+    /**
+     * Changes a map for an agent, and remembers it for a page that shows the map. New objects have the number 0 and get their own here: an odd one, since
+     * the page gives even ones. Nothing can be closed or resized in the meantime.
+     *
+     * @param plan says what to change, from the map as it is now
+     */
+    @Synchronized
+    fun change(id: String, plan: (GameMap) -> Change): Change {
+        val map = map(id)
+        return files.read {
+            map.lock.write {
+                val change = plan(map)
+                var number = map.highest + 1 or 1
+                change.add?.let { list -> for (i in list.indices step 7) if (list[i] == 0) { list[i] = number; number += 2 } }
+                map.stepped(GameMap.Step(change, edit(map, change)))
+                change
+            }
+        }
+    }
+
+    /** What agents did to a map after a number of steps, or null if that is too long ago to know */
+    fun steps(map: GameMap, since: Int): Pair<Int, List<GameMap.Step>?> = map.lock.read {
+        val missed = map.stepped - since
+        map.stepped to if (missed in 0..map.steps.size) map.steps.takeLast(missed) else null
+    }
+
     /** Some squares of a map, or of the world */
     private class Area(val land: Land, val lock: java.util.concurrent.locks.ReentrantReadWriteLock?, val squareX: Int, val squareY: Int, val squaresX: Int, val squaresY: Int) {
         fun <T> read(task: () -> T) = if (lock == null) task() else lock.read(task)
@@ -300,6 +333,7 @@ class Studio(val game: Folders, private val serverRuns: () -> Boolean) : Closeab
         change.links?.forEach { require(tiles.has(it.x, it.y) && it.level in 0..3 && it.toLevel in 0..3 && it.toX in 0..16383 && it.toY in 0..16383) { "This link is not on the map" } }
         change.lamps?.let { list -> require(list.size <= MOST_LAMPS) { "There are too many lamps" }; list.forEach { it.check(tiles.width, tiles.length) } }
         change.start?.let { require(it.size == 3 && it[0] in 0..3 && tiles.has(it[1], it[2])) { "The start is not on the map" } }
+        require(change.replaces != true || map.from?.size == 2) { "This map was not copied from a place in the game" }
 
         change.tiles?.let { list ->
             for (i in list.indices step 6) {
@@ -333,6 +367,7 @@ class Studio(val game: Folders, private val serverRuns: () -> Boolean) : Closeab
             if (!before.contentEquals(map.sun(0, 0))) map.everywhere(dirty) // all shadows fall another way
         }
         change.start?.let { map.start = it }
+        change.replaces?.let { map.replaces = it }
         change.name?.let { map.name = it.trim().take(60).ifEmpty { map.name } }
         map.changes++
         dirty
@@ -341,7 +376,7 @@ class Studio(val game: Folders, private val serverRuns: () -> Boolean) : Closeab
     /** What the page sends when something was changed. Only what is there is changed. A tile is its number, underlay, overlay, form, flags and height. */
     class Change(
         val tiles: IntArray? = null, val add: IntArray? = null, val remove: IntArray? = null, val npcs: List<Npc>? = null,
-        val links: List<Link>? = null, val lamps: List<Lamp>? = null, val sky: Sky? = null, val start: IntArray? = null, val name: String? = null,
+        val links: List<Link>? = null, val lamps: List<Lamp>? = null, val sky: Sky? = null, val start: IntArray? = null, val name: String? = null, val replaces: Boolean? = null,
     )
 
     @Synchronized
@@ -419,7 +454,7 @@ class Studio(val game: Folders, private val serverRuns: () -> Boolean) : Closeab
         val given = store.read("import", data)
         val map = store.create(store.unlike(given.name.ifEmpty { name }), given.squaresX, given.squaresY)
         // In the game it would be at the place of the map it was made from
-        val copy = store.read(map.id, data).also { it.name = map.name; it.inGame = false; it.place = null }
+        val copy = store.read(map.id, data).also { it.name = map.name; it.inGame = false; it.place = null; it.replaces = false }
         // Ways inside the map have its old name in them
         copy.links.replaceAll { if (it.map == WORLD) it else it.copy(map = map.id) }
         store.save(copy)

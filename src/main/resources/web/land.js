@@ -132,7 +132,8 @@ export function place(shape) { return isWall(shape) ? 0 : shape <= 8 ? 1 : shape
 export class Editor {
   constructor(info, land, tell) {
     this.info = info; this.land = land; this.tell = tell;
-    this.next = info.highest + 1;
+    // Agents give the odd numbers to what they make
+    this.next = info.highest + 2 & ~1;
     this.done = []; this.undone = [];
     this.stroke = null;
     this.waiting = { tiles: new Set(), add: new Set(), remove: new Set(), rest: new Set() };
@@ -181,7 +182,8 @@ export class Editor {
 
   add(o) {
     if (!this.land.has(o.x, o.y) || o.level < 0 || o.level > 3) return null;
-    o = { ...o, n: o.n || this.next++, rot: o.rot & 3 };
+    if (!o.n) { o = { ...o, n: this.next }; this.next += 2; }
+    o = { ...o, rot: o.rot & 3 };
     if (!this.stroke.objects.has(o.n)) this.stroke.objects.set(o.n, this.land.objects.get(o.n) || null);
     this.change(o.n, o);
     return o;
@@ -225,9 +227,24 @@ export class Editor {
     this.tell('history', s.name);
   }
 
+  /** Takes over what an agent did, as one step that can be undone. The program knows it already, and what is still on its way there is newer. */
+  outside({ tiles = [], add = [], remove = [], ...rest }) {
+    const mine = this.waiting, some = new Set([...mine.add, ...mine.remove]), { npcs, lamps } = this.info;
+    this.begin('Agent');
+    this.waiting = { tiles: new Set(), add: new Set(), remove: new Set(), rest: new Set() }; this.quiet = true;
+    try {
+      for (let i = 0; i < tiles.length; i += 6) if (!mine.tiles.has(tiles[i])) this.set(...tiles.slice(i, i + 6));
+      for (const n of remove) if (!some.has(n)) this.remove(n);
+      for (let i = 0; i < add.length; i += 7) { const [n, id, shape, rot, level, x, y] = add.slice(i, i + 7); if (!some.has(n)) this.add({ n, id, shape, rot, level, x, y }); }
+      for (const [key, value] of Object.entries(rest)) if (!mine.rest.has(key)) this.put(key, value);
+    } finally { this.waiting = mine; this.quiet = false; this.end(); }
+    this.tell('back', { npcs, lamps });
+    if (!this.sending) this.tell('sent');
+  }
+
   /** Sends what has changed since the last time, one after the other */
   send() {
-    if (this.sending || this.gone) return;
+    if (this.sending || this.gone || this.quiet) return;
     this.sending = new Promise(done => setTimeout(done, 25)).then(async () => {
       const w = this.waiting, change = {};
       this.waiting = { tiles: new Set(), add: new Set(), remove: new Set(), rest: new Set() };

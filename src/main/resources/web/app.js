@@ -249,6 +249,17 @@ function hear(what, more) {
   else if (what === 'tile' || what === 'objects' || what in S.info) mark('Saving…', 0.15);
   if (what === 'sent') { mark('Saving…', 0.45); clearTimeout(S.asking); S.asking = setTimeout(saved, 250); }
 }
+/** Shows what an agent does to the map that is open. It waits while something is being drawn or dragged. */
+async function follow() {
+  const { info, ed } = S; if (!info || S.back || S.moving || S.gone || ed.stroke) return;
+  const { now, steps } = await json(`agent?id=${info.id}&since=${info.stepped}`);
+  // Another map can be open by now, and the same one can be larger
+  if (S.info !== info || S.back || S.moving || ed.stroke || now === info.stepped) return;
+  if (!steps) { await ed.settle(); return location.reload(); }
+  info.stepped = now;
+  for (const { change, chunks } of steps) { ed.outside(change); hear('chunks', chunks); }
+  T.select.mark();
+}
 /** Says how far the saving is: a change goes to the program first, and that writes it into the file of the map */
 let marked = '';
 function mark(text, part = 1) {
@@ -294,8 +305,25 @@ function seeing() {
 const lines = () => { view.grid = view.grid ? 0 : 0.6; keep.set('grid', view.grid); top(); };
 const leave = once(async () => { if (S.back) return S.back(); await aside(); await json('save', {}); await home(); });
 
+/** Whether a map goes to the place that it was copied from, or undefined if nobody chose. One that was made here has only one way to go. */
+async function whereTo(m) {
+  if (!(await json(`beside?id=${m.id}&side=NORTH`)).from) return false;
+  return new Promise(done => {
+    let chosen;
+    const pick = v => () => { chosen = v; close(); }, close = dialog('Where does it go?', [h('p', {}, `"${m.name}" was copied from a place in the game.`),
+      h('.row.end', {}, h('button' + (m.replaces ? '' : '.main'), { onclick: pick(false) }, 'Somewhere empty'), h('button' + (m.replaces ? '.main' : ''), { onclick: pick(true) }, 'In the place of the land there')),
+      h('p.muted', {}, 'In its own place it joins the land around it. What the game had there is hidden, and comes back when you take the map out. Somewhere empty is far from everything, and hides nothing.')], { onclose: () => done(chosen) });
+  });
+}
+
 async function inGame(m, on) {
-  if (S.putting) return; S.putting = true;
+  if (S.putting) return;
+  if (on) {
+    let there; try { there = await whereTo(m); } catch (e) { return toast(e.message, 'bad'); }
+    if (there === undefined) return;
+    if (there !== !!m.replaces) S.ed.once('Where it goes', () => S.ed.put('replaces', there));
+  }
+  S.putting = true;
   const bar = busy(on ? `Putting "${m.name}" in the ${place()}` : `Taking "${m.name}" out of the ${place()}`); let timer;
   try {
     if (S.info) { await S.ed.settle(); if (S.ed.failed) throw new Error(S.ed.failed); }
@@ -308,7 +336,7 @@ async function inGame(m, on) {
     const too = r.others?.length ? h('p', {}, `The changes of ${r.others.map(n => `"${n}"`).join(' and ')} went in with it.`) : null;
     const start = r.place && [r.place[0] * 64 + r.start[1], r.place[1] * 64 + r.start[2]];
     if (!ours()) return dialog('Your map is in the cache', [h('p', {}, 'There is a copy of the cache with your map in it. The one that you loaded is as it was.'), h('.big', {}, h('code', {}, S.cache.copy)), h('button.main', { onclick: () => json('reveal', {}).catch(e => toast(e.message, 'bad')) }, 'Open this folder'), start ? h('p', {}, `The map is at tile ${start[0]}, ${start[1]}${r.start[0] ? ', floor ' + r.start[0] : ''}.`) : null, too, VOID ? h('ol', {}, ['Close your Void server and your client.', 'Copy all files of this folder into the folder data\\cache of your Void server.', 'If your maps have NPCs or ladders, there is a folder "for Void" beside this one. Copy that whole folder into the folder data\\area of your Void server.', 'Start the server again.', ...(start ? [`Go there as an admin with the command "tele ${start[0]} ${start[1]}${r.start[0] ? ' ' + r.start[0] : ''}".`] : [])].map(t => h('li', {}, t))) : h('p.muted', {}, 'To play with it, close your server and clients, and use these files in the place of their cache. The NPCs of your maps are beside it, in the folder npc-spawns.'), h('p.muted', {}, 'When you change the map later, press "Put in cache" again, and copy the files again.')]);
-    dialog(r.state === 'done' ? 'Your map is in the game' : 'Your map is ready for the game', [r.state === 'done' ? h('p', {}, 'Start the server and a client as always.') : h('p', {}, 'Your server is running, and it holds the files of the game. Close the server and all clients, and start them as always. The map goes in by itself.'), h('p', {}, 'Then type this in the game to go there:'), h('.big', {}, h('code', {}, '::map ' + word)), start ? h('p.muted', {}, `It is at tile ${start[0]}, ${start[1]}${r.start[0] ? ', floor ' + r.start[0] : ''}, far away from everything else in the world.`) : null, too, h('p.muted', {}, 'When you change the map later, press "Put in game" again.')]);
+    dialog(r.state === 'done' ? 'Your map is in the game' : 'Your map is ready for the game', [r.state === 'done' ? h('p', {}, 'Start the server and a client as always.') : h('p', {}, 'Your server is running, and it holds the files of the game. Close the server and all clients, and start them as always. The map goes in by itself.'), h('p', {}, 'Then type this in the game to go there:'), h('.big', {}, h('code', {}, '::map ' + word)), start ? h('p.muted', {}, `It is at tile ${start[0]}, ${start[1]}${r.start[0] ? ', floor ' + r.start[0] : ''}${m.replaces ? '' : ', far away from everything else in the world'}.`) : null, too, h('p.muted', {}, 'When you change the map later, press "Put in game" again.')]);
   } catch (e) { bar.fail(); toast(e.message, 'bad'); } finally { clearInterval(timer); S.putting = false; }
 }
 
@@ -509,7 +537,8 @@ function ready() {
     if (last?.[0] === page.cache && (await json('start')).maps.some(m => m.id === last[1])) await open(last[1]);
     }
   } catch (e) { $('#home').replaceChildren(h('h1', {}, NAME), h('p', { style: { marginTop: '18px' } }, e.message)); }
-  let closed = false;
+  let closed = false, asking = false;
+  setInterval(async () => { if (asking) return; asking = true; try { await follow(); } catch { /* the ping below says what is wrong */ } finally { asking = false; } }, 1000);
   setInterval(() => json('ping').then(() => { if (closed) { closed = false; saved(); } }).catch(e => {
     if (e.gone) return gone(e.message);
     if (!e.answered) { closed = true; if (S.info) mark('The map maker is closed. Open it again'); }

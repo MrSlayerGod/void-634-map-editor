@@ -65,6 +65,11 @@ class Api(private val caches: Caches, private val serverRuns: () -> Boolean, por
         return out.array()
     }
 
+    /** Agents such as Claude build here, see [Mcp] */
+    private val mcp = Mcp {
+        open ?: caches.last()?.let { load(it); open } ?: throw IllegalArgumentException("No cache is open. Ask the user to press \"Load cache\" in the map maker first")
+    }
+
     init {
         begin()
         server.executor = Executors.newVirtualThreadPerTaskExecutor()
@@ -92,6 +97,7 @@ class Api(private val caches: Caches, private val serverRuns: () -> Boolean, por
             val own = address.removeSuffix("/")
             if ("http://$host" != own || origin != null && origin != own) return exchange.send(403, "text/plain", "No".toByteArray())
             val path = exchange.requestURI.path
+            if (path == "/mcp") return agent(exchange)
             if (!path.startsWith("/api/")) return page(exchange, path)
             heard = System.currentTimeMillis()
             val query = exchange.requestURI.rawQuery.orEmpty().split('&').filter { '=' in it }.associate { it.substringBefore('=') to java.net.URLDecoder.decode(it.substringAfter('='), Charsets.UTF_8) } + (PAGE to exchange.requestHeaders.getFirst(PAGE).orEmpty())
@@ -113,6 +119,15 @@ class Api(private val caches: Caches, private val serverRuns: () -> Boolean, por
             if (e !is Wrong && e !is IllegalArgumentException && e !is java.io.IOException) e.printStackTrace()
             try { exchange.send(if (e is Gone) 409 else 400, "application/json", gson.toJson(mapOf("error" to (e.message ?: "Something went wrong: $e"))).toByteArray()) } catch (_: java.io.IOException) {}
         }
+    }
+
+    private fun agent(exchange: HttpExchange) {
+        heard = System.currentTimeMillis()
+        // Nothing is ever sent by itself, so there is nothing to listen to
+        if (exchange.requestMethod != "POST") { exchange.responseHeaders["Allow"] = "POST"; return exchange.send(405, "text/plain", "Only POST".toByteArray()) }
+        val answer = mcp.answer(exchange.requestBody.readNBytes(LARGEST).toString(Charsets.UTF_8))
+        heard = System.currentTimeMillis()
+        exchange.send(if (answer == null) 202 else 200, "application/json", answer.orEmpty().toByteArray())
     }
 
     private class Picture(val data: ByteArray)
@@ -152,6 +167,7 @@ class Api(private val caches: Caches, private val serverRuns: () -> Boolean, por
         "worldmap" -> Picture(studio.worldMap(query.number("area"), query.number("x"), query.number("y"), query.number("tiles"), query.number("dots"), query["names"] == "1"))
         "picture" -> Picture(query["time"]?.let { studio.picture(query.text("id"), it) } ?: studio.picture(studio.map(query.text("id"))))
         "map" -> info(studio.begin(query.text("id"))).also { owners[query.text("id")] = query.text(PAGE) }
+        "agent" -> studio.map(query.text("id")).let { map -> studio.steps(map, query.number("since")).let { (now, steps) -> mapOf("now" to now, "steps" to steps?.map { mapOf("change" to it.change, "chunks" to chunks(map, it.pieces)) }) } }
         "land" -> if (query["id"] != null) studio.land(studio.map(query.text("id"))) else studio.land(query.number("x"), query.number("y"), query.number("w"), query.number("h"))
         "plan" -> Picture(if (query["id"] != null) studio.plan(studio.map(query.text("id")), query.number("level")) else studio.plan(query.number("x"), query.number("y"), query.number("w"), query.number("h"), query.number("level")))
         "patches" -> Picture(studio.plan(studio.map(query.text("id")), query.number("level"), query.text("pieces").split(",").map { one -> one.split(".").map { it.toIntOrNull() ?: throw Wrong("$one is no piece") }.let { (it.getOrNull(0) ?: 0) to (it.getOrNull(1) ?: -1) } }))
@@ -189,8 +205,7 @@ class Api(private val caches: Caches, private val serverRuns: () -> Boolean, por
             "edit" -> {
                 own(query)
                 val map = studio.map(query.text("id"))
-                val across = map.squaresY * GameMap.CHUNKS
-                mapOf("chunks" to studio.edit(map, read(Studio.Change::class.java)).map { listOf(it / across, it % across) })
+                mapOf("chunks" to chunks(map, studio.edit(map, read(Studio.Change::class.java))))
             }
             "resize" -> {
                 own(query)
@@ -207,8 +222,8 @@ class Api(private val caches: Caches, private val serverRuns: () -> Boolean, por
             "ask" -> mapOf("path" to Caches.ask())
             "find" -> describe(load(caches.find(query.text("path"))))
             "load" -> describe(load(caches.get(query.text("cache"))))
-            "reveal" -> { java.awt.Desktop.getDesktop().open(studio.game.cache.takeIf { it.exists() } ?: studio.game.source); nothing }
-            "files" -> { java.awt.Desktop.getDesktop().open(caches.root); nothing }
+            "reveal" -> { open((studio.game.cache.takeIf { it.exists() } ?: studio.game.source).path); nothing }
+            "files" -> { open(caches.root.path); nothing }
             "report" -> read(Trouble::class.java).let { about ->
                 val map = about.map?.takeIf { open != null }?.let { id -> studio.export(id, "map") }
                 Download("map-maker-report.zip", About.report(about.words, about.page, open?.game?.name, map))
@@ -222,13 +237,18 @@ class Api(private val caches: Caches, private val serverRuns: () -> Boolean, por
                 studio.saveAll()
                 // They all go in together
                 val others = studio.store.list().filter { it.inGame && it.id != map.id && studio.isWaiting(it) }.map { it.name }
+                val before = map.inGame
                 map.inGame = query.text("on") == "true"
                 map.changes++
-                mapOf("state" to studio.install(), "others" to others) + info(map)
+                // One that cannot go in would keep all others out from then on
+                val state = try { studio.install() } catch (e: Exception) { map.inGame = before; map.changes++; studio.saveAll(); throw e }
+                mapOf("state" to state, "others" to others) + info(map)
             }
             else -> throw Wrong("There is no $what")
         }
     }
+
+    private fun chunks(map: GameMap, pieces: Set<Int>) = (map.squaresY * GameMap.CHUNKS).let { across -> pieces.map { listOf(it / across, it % across) } }
 
     private fun side(query: Map<String, String>) = Side.entries.find { it.name.equals(query.text("side"), true) } ?: throw Wrong("There is no side ${query["side"]}")
 
@@ -268,7 +288,7 @@ class Api(private val caches: Caches, private val serverRuns: () -> Boolean, por
 
     private fun entry(entry: Store.Entry) = mapOf("id" to entry.id, "name" to entry.name, "w" to entry.squaresX, "h" to entry.squaresY, "inGame" to entry.inGame, "place" to entry.place, "changed" to entry.changed, "waiting" to studio.isWaiting(entry))
 
-    private fun info(map: GameMap) = mapOf("id" to map.id, "name" to map.name, "w" to map.squaresX, "h" to map.squaresY, "npcs" to map.npcs, "links" to map.links, "lamps" to map.lamps, "sky" to map.sky, "start" to map.start, "inGame" to map.inGame, "place" to map.place, "highest" to map.highest)
+    private fun info(map: GameMap) = mapOf("id" to map.id, "name" to map.name, "w" to map.squaresX, "h" to map.squaresY, "npcs" to map.npcs, "links" to map.links, "lamps" to map.lamps, "sky" to map.sky, "start" to map.start, "inGame" to map.inGame, "place" to map.place, "replaces" to map.replaces, "highest" to map.highest, "stepped" to map.stepped)
 
     /** Its size, its speeds and its effect in four bytes each, with its strength above the effect and above that whether it is added, and then its dots */
     private fun texture(id: Int): ByteArray {

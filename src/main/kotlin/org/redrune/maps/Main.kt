@@ -17,6 +17,7 @@ import kotlin.system.exitProcess
  *   --no-window     does not open the page, and does not stop when the page is closed
  *   --port number   another port than the usual one
  *   --web folder    takes the page from a folder, to work on it
+ *   --mcp           passes on what an agent says on the standard input to the editor, and its answers back. If none is open, one is opened without the page
  */
 fun main(args: Array<String>) {
     fun option(name: String) = args.indexOf(name).takeIf { it >= 0 }?.let { args.getOrNull(it + 1) ?: error("$name needs something after it") }
@@ -44,6 +45,7 @@ fun main(args: Array<String>) {
     val port = option("--port")?.toInt() ?: if (own) OWN_PORT + (if (About.isVoid) 1 else 0) else PORT
     val window = "--no-window" !in args
     val caches = Caches(root, !own)
+    if ("--mcp" in args) return bridge(port, { runs(port, caches.home, "home") }) { About.remember(if (own) File(root, "log.txt") else null); Api(caches, serverRuns, port, null) }
     if (runs(port, caches.home, "home")) return if (window) show("http://127.0.0.1:$port/") else println("It is already open")
     About.remember(if (own) File(root, "log.txt") else null)
     println("${About.name} ${About.version}")
@@ -59,6 +61,36 @@ fun main(args: Array<String>) {
         exitProcess(0)
     }
     Thread.currentThread().join()
+}
+
+/**
+ * For programs that start an agent's tools by themselves and talk to them with a line for each message, such as Claude Desktop.
+ *
+ * @param open opens an editor in this program. When the one that was there is closed, the next message does that.
+ */
+private fun bridge(port: Int, runs: () -> Boolean, open: () -> Api) {
+    val out = java.io.PrintStream(java.io.FileOutputStream(java.io.FileDescriptor.out), true, Charsets.UTF_8)
+    System.setOut(System.err) // Only answers may go there
+    for (line in generateSequence(System.`in`.bufferedReader(Charsets.UTF_8)::readLine)) {
+        if (line.isBlank()) continue
+        try {
+            if (!runs()) try { open().let { api -> Runtime.getRuntime().addShutdownHook(Thread { api.open?.saveAll() }) } } catch (_: BindException) { check(runs()) { "Another program uses port $port. Use --port with another number" } }
+            val answer = (URI("http://127.0.0.1:$port/mcp").toURL().openConnection() as java.net.HttpURLConnection).run {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                outputStream.use { it.write(line.toByteArray()) }
+                check(responseCode in 200..299) { "This map maker is too old for agents. Close it, and open the new one" }
+                inputStream.readBytes().toString(Charsets.UTF_8)
+            }
+            if (answer.isNotEmpty()) out.println(answer)
+        } catch (e: Exception) {
+            System.err.println(e)
+            val id = try { Store.JSON.fromJson(line, com.google.gson.JsonObject::class.java)?.get("id") } catch (_: com.google.gson.JsonParseException) { null } ?: continue
+            out.println(com.google.gson.JsonObject().apply { addProperty("jsonrpc", "2.0"); add("id", id); add("error", com.google.gson.JsonObject().apply { addProperty("code", -32603); addProperty("message", e.message ?: "$e") }) })
+        }
+    }
+    exitProcess(0) // An editor that was opened here saves its maps then
 }
 
 private const val SOCKETS = "jdk.net.unixdomain.tmpdir"
@@ -85,5 +117,14 @@ private fun ask(what: String) = (URI("http://127.0.0.1:$PORT/api/$what").toURL()
 private fun show(address: String) {
     val edge = listOf("ProgramFiles(x86)", "ProgramFiles").mapNotNull { System.getenv(it) }.map { File(it, "Microsoft/Edge/Application/msedge.exe") }.firstOrNull { it.exists() }
     if (edge != null) ProcessBuilder(edge.path, "--app=$address", "--start-maximized").start()
-    else java.awt.Desktop.getDesktop().browse(URI(address))
+    else open(address)
+}
+
+/** Opens a folder or an address with the program of the desktop. Java cannot do this on KDE and other desktops without GNOME libraries. */
+internal fun open(what: String) {
+    val desktop = if (java.awt.Desktop.isDesktopSupported()) java.awt.Desktop.getDesktop() else null
+    val web = what.startsWith("http")
+    if (web && desktop?.isSupported(java.awt.Desktop.Action.BROWSE) == true) desktop.browse(URI(what))
+    else if (!web && desktop?.isSupported(java.awt.Desktop.Action.OPEN) == true) desktop.open(File(what))
+    else ProcessBuilder("xdg-open", what).start()
 }

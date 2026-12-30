@@ -7,6 +7,8 @@ import { download } from './windows.js';
 export const NEWS = [
   { version: '1.1', date: '27 December 2026', added: [
     'There is a map maker of its own for caches of 634, made for the server Void. It writes the files for the NPCs and the ladders of Void too.',
+    'A map that was copied from a place in the game can go there again, in the place of the land that is there. That land comes back when you take the map out.',
+    'Ladders and portals can lead from one of your maps to another one in the game. They did nothing before.',
   ], fixed: [
     'The cache of a RedRune server showed no objects when it was opened with the map maker that runs on its own. It finds the keys of that server now.',
     'Keys that were put in the folder while the map maker was open were not seen before it was started again. There is a button "Look again" now.',
@@ -78,6 +80,8 @@ const chapters = S => {
     ['Map signs', 'sign', 'The signs of the small map, such as the one of a bank. Choose one on the right and click where it belongs. The game has no names for them, so you can look where the game has each one.'],
     ['Larger or smaller', 'plus', 'A map can be 4 by 4 squares of 64 tiles. Press + at an edge of the map, or in the panel of "Choose".',
       ['A map of your own', 'Gets new ground that goes on from the edge.'], ['A place of the game', 'Asks what you want: the real land beside it, new ground, or another place.'], ['Smaller', 'The − takes a side off. How it was before is kept as an older version.']],
+    ['Build with Claude', 'people', 'Claude can build on your maps while you watch.',
+      ['Claude Code', `Keep the map maker open, and run this once: claude mcp add --transport http map-maker ${location.origin}/mcp`], ['What it does', 'It searches for objects, shapes the land, builds rooms, copies houses out of the game, and looks at the result. It cannot delete a map or put one into the game.'], ['While it works', 'An open map shows each step after a second, and you can go on building too. Ctrl Z takes back what it did.']],
     ['Save and share', 'save', 'Everything is saved by itself, a second after you do it.',
       ['Older versions', 'They are behind the three dots of each map on the first page.'], ['Export', 'Makes a file of your map. The .map has everything in it. The other two are for other map editors, such as RSPSi, and have the ground and the objects.'], ['Import', 'Opens such a file as a new map. You can also drag it into the window.']],
     [put, 'game', ours ? 'Puts your map into the cache of your server. The cache is checked afterwards, and nothing else in it changes.' : 'Your cache is only read. Your maps go into a copy of it.', ours ? [

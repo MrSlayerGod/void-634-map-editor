@@ -56,6 +56,12 @@ class Water(private val ids: Set<Int>) {
 
         private fun isShore(x: Int, y: Int) = !(isDeep(x, y) && isDeep(x - 1, y) && isDeep(x, y - 1) && isDeep(x - 1, y - 1))
 
+        /** Whether a tile has water at one of its corners, counted from the south west one the way a clock goes */
+        private fun isWet(x: Int, y: Int, corner: Int) = !tiles.has(x, y) || isWater(overlay667(x, y)) && reaches(form(x, y), corner)
+
+        /** Whether there is water all around the south west corner of a tile. Where the bed is level with the water there, both of them flicker. */
+        private fun isUnderWater(x: Int, y: Int) = isWet(x, y, 0) && isWet(x, y - 1, 1) && isWet(x - 1, y - 1, 2) && isWet(x - 1, y, 3)
+
         /** The depth at the south west corner of each tile */
         private fun depths(width: Int, length: Int): IntArray {
             val edge = FAR + SOFT
@@ -80,10 +86,11 @@ class Water(private val ids: Set<Int>) {
             return IntArray(width * length) {
                 val x = it / length
                 val y = it % length
-                if (shore[x + edge][y + edge]) return@IntArray 0
+                if (!isUnderWater(fromX + x, fromY + y)) return@IntArray 0
+                if (shore[x + edge][y + edge]) return@IntArray SHALLOW
                 var sum = 0.0
                 for (i in x..x + 2 * SOFT) for (j in y..y + 2 * SOFT) sum += deep[i][j]
-                (sum / ((2 * SOFT + 1) * (2 * SOFT + 1))).roundToInt()
+                maxOf(SHALLOW, (sum / ((2 * SOFT + 1) * (2 * SOFT + 1))).roundToInt())
             }
         }
     }
@@ -94,12 +101,20 @@ class Water(private val ids: Set<Int>) {
         private const val SAND = 55
 
         private const val DEEPEST = 60
+
+        /** What the game has at most corners between land and deeper water */
+        private const val SHALLOW = 5
         private const val FAR = 20
         private const val SOFT = 2
         private const val BEACH = 2
 
         /** How far away a change of the shore can be seen in the water */
         const val REACH = FAR + SOFT + 2
+
+        /** The corners that the overlay of each shape reaches when it is not turned, as bits. Those of the game's own shores show it. */
+        private val CORNERS = intArrayOf(15, 1, 2, 4, 12, 3, 3, 1, 14, 2, 8, 0)
+
+        fun reaches(form: Int, corner: Int) = CORNERS[form shr 2] shr (corner - form and 3) and 1 == 1
 
         /** What is left of a tile with an overlay of this form, or -1 if nothing is. See Seabed.kt of tools/osrs. */
         fun opposite(form: Int): Int {

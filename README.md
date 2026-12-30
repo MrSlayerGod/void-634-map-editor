@@ -20,6 +20,33 @@ Then press **Load cache** and choose `main_file_cache.dat2` in the folder of you
 
 Your maps are kept in the folder `Map maker 634` in your own user folder.
 
+## Build with Claude
+
+Claude can build maps in the map maker: it searches the cache, shapes the land, builds rooms, copies houses out of the game, plants forests and looks at the result. If you have the map open, you see each step, and Ctrl Z takes a step back. Claude cannot delete your maps or put them into the cache. All of it stays on your own computer, and only programs on it can reach the map maker.
+
+**Claude Code**: open the map maker, load a cache, and run this once:
+
+    claude mcp add --transport http map-maker http://127.0.0.1:6672/mcp
+
+The map maker has to be open when you start Claude Code. The one for 667 has the port 6671, or 6670 beside a server.
+
+**Claude Desktop**: open Settings, Developer, Edit Config, and add this with the place of your own jar. Then start Claude Desktop again.
+
+    {
+      "mcpServers": {
+        "map-maker": {
+          "command": "java",
+          "args": ["-Xmx3g", "-jar", "/folder/of/Map maker 634 1.1.jar", "--mcp"]
+        }
+      }
+    }
+
+The jar in `Ready to run` has this only after a new release. From this source, run `./gradlew installDist` and use `build/634/install/void-map-editor/bin/void-map-editor` as the command, with only `--mcp` in the args.
+
+With `--mcp` the map maker opens by itself without a window, unless one is open already. It uses the cache that you loaded last, so load one in the window first. When you close Claude Desktop, that map maker saves and closes too.
+
+Then ask for something, such as: *Make a fishing village on the coast with a dock, six houses and a small market.*
+
 ## Make the version to give away
 
 This works on Windows and also needs [Node](https://nodejs.org).

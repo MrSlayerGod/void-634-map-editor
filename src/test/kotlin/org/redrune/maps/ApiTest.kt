@@ -58,6 +58,18 @@ class ApiTest {
             assertTrue(call("history?id=town").second.length > 4)
             assertEquals(400, call("resize?id=town&side=up&by=1", post = true, page = "two", body = "{}").first)
             assertEquals(200, call("edit?id=town", post = true, page = "two", body = edit).first)
+
+            // One that cannot go into the game does not stay marked for it, or no other could go in any more
+            for (name in listOf("first", "second")) {
+                assertEquals(200, call("new", post = true, body = """{"name":"$name","template":"copy","x":50,"y":50}""").first)
+                call("map?id=$name", page = "one")
+                assertEquals(200, call("edit?id=$name", post = true, page = "one", body = """{"replaces":true}""").first)
+            }
+            assertTrue("\"place\":[50,50]" in call("game?id=first&on=true", post = true).second)
+            val refused = call("game?id=second&on=true", post = true)
+            assertTrue(refused.first == 400 && "same place" in refused.second, refused.second)
+            assertEquals(listOf("first"), api.open!!.store.list().filter { it.inGame }.map { it.id })
+            assertEquals(200, call("install", post = true).first)
             // When it is loaded again the objects have other numbers, which the page does not know
             assertEquals(200, call("close?id=town", post = true).first)
             assertEquals(409, call("edit?id=town", post = true, page = "two", body = edit).first)
